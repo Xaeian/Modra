@@ -13,14 +13,19 @@ link = ModbusLink()
 
 class Api:
 
-  def status(self) -> dict:
+  @staticmethod
+  def _link() -> dict:
+    """What every status tells of the link: the port, the device and the access to it."""
     return {
-      "ports": link.ports,
       "port": link.mb.port if link.mb and link.serial_open else None,
       "serial_open": link.serial_open,
       "connected": link.connected,
       "addr": link.mb.addr if link.mb and link.connected else None,
+      "auth": link.auth(),
     }
+
+  def status(self) -> dict:
+    return {"ports": link.ports, **self._link()}
 
   def info(self) -> list[dict]:
     return link.regs
@@ -111,6 +116,20 @@ class Api:
       return {"error": str(e)}
     return self.serial()
 
+  def set_key(self, params:dict=None) -> dict:
+    """
+    The operator's unlock key, held for the session and never written to a file;
+    `None` drops it. A number, decimal or `0x` hex, as the key register takes it.
+    """
+    if not isinstance(params, dict): return {"error": "Expected dict", **self.status()}
+    key = params.get("key")
+    if key is not None:
+      key = config.parse_key(key)
+      if key is None:
+        return {"error": "Key not a number: type it decimal or 0x hex", **self.status()}
+    link.set_key(key)
+    return self.status()
+
   #------------------------------------------------------------------------------------------- Data
 
   def scan_addrs(self, params=None) -> dict:
@@ -124,13 +143,7 @@ class Api:
       return {"error": str(e), "found": []}
 
   def read(self, params:dict=None) -> dict:
-    result = {
-      "data": link.read(),
-      "connected": link.connected,
-      "serial_open": link.serial_open,
-      "port": link.mb.port if link.mb and link.serial_open else None,
-      "addr": link.mb.addr if link.mb and link.connected else None,
-    }
+    result = {"data": link.read(), **self._link()}
     if isinstance(params, dict):
       result.update(self._history(params))
     return result
@@ -211,5 +224,8 @@ if __name__ == "__main__":
       url=PATH.resolve("index.html"),
       js_api=api,
     )
-    webview.start(debug=False)
+    # Storage of its own beside the app, kept between starts: the page remembers the device key,
+    # the zoom and the open widgets, where a private window would forget them on every start
+    webview.start(debug=False, private_mode=False,
+      storage_path=PATH.resolve("webview", read=False))
     link.close()

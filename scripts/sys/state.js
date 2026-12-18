@@ -24,6 +24,12 @@ const S = {
   addrInput: "",
   busy: false,
 
+  //---------------------------------------------------------------------------------------- Access
+
+  auth: null,        // backend mirror: a key of `ACCESS`, `null` for a map without a key register
+  keyPrompt: false,  // the key dialog is on screen
+  keyInput: "",      // what the dialog holds, kept across rebuilds
+
   //------------------------------------------------------------------------------------ UI toggles
 
   showChart: false,

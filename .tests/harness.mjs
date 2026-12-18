@@ -22,7 +22,8 @@ export const APP = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
  */
 export const LOGIC = [
   "scripts/sys/state.js", "scripts/sys/widgets.js",
-  "scripts/actions.js", "scripts/helpers.js", "scripts/monitor.js", "scripts/poll.js",
+  "scripts/access.js", "scripts/actions.js", "scripts/helpers.js", "scripts/monitor.js",
+  "scripts/poll.js",
 ];
 
 //-------------------------------------------------------------------------------------------- Load

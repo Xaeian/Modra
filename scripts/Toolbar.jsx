@@ -35,6 +35,10 @@ const Toolbar = () => {
         disabled={S.busy || (!lineUp && !S.portInput)}>
         {S.busy ? "⏳" : "⚡"}
       </button>
+      {S.auth && (
+        <button class={cls("rb-tbtn", S.auth === "open" && "active")} onClick={Access.open}
+          title={ACCESS[S.auth].text}>{ACCESS[S.auth].icon}</button>
+      )}
       {dc
         ? <button onClick={send} disabled={!S.connected}
             class={cls("rb-tbtn rb-send", (dirtyOor || dirtyWrap) && "oor", dirtyWrap && "wrap")}

@@ -1,5 +1,10 @@
 # Changes `modra`
 
+## `1.4.0` Key, Modbus
+
+- Device key typed in the app and kept on this computer; 🔒 shows the access
+- Fixes: key in history, zoom and widgets after restart, late replies, reconnect
+
 ## `1.3.7` Import, SIM
 
 - Config import never writes `info` registers back _(serial, versions, UID)_, in the app and `mb_ctrl`

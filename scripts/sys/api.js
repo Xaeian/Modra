@@ -109,6 +109,11 @@ const API = {
   scan_addrs: (addrs) => API.call("scan_addrs", { addrs }),
   /** Serial settings once `params`, any subset of them, are applied. */
   set_serial: (params) => API.call("set_serial", params),
+  /**
+   * Connection status once the backend holds `key` for its run, `null` dropping it,
+   * with `error` when the key is no number. Muted, since its argument is a secret.
+   */
+  set_key: (key) => API.call("set_key", { key }, true),
 
   //------------------------------------------------------------------------------------------ Data
 

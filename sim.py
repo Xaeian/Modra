@@ -53,8 +53,11 @@ VER_FALLBACK = "0.1.0"
 REGISTRY:list[type] = []
 
 def register(cls:type) -> type:
-  """Offer a `SimulatedClient` subclass for any map its `match(id_map)` accepts.
-  Returns the class, so it reads as a decorator too."""
+  """
+  Offer a client class for any map its `match(id_map)` accepts:
+  built as `cls(id_map)`, it answers as `SimulatedClient` does and keeps its device across
+  `reattach(id_map)`. Returns the class, so it reads as a decorator too.
+  """
   if cls not in REGISTRY: REGISTRY.append(cls)
   return cls
 

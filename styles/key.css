@@ -1,0 +1,21 @@
+/* styles/key.css */
+
+@layer app {
+  .rb-key {
+    position: fixed; inset: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--text) 30%, transparent);
+  }
+
+  .rb-key-box {
+    display: flex; flex-direction: column; gap: 10px;
+    width: 320px;
+    padding: 16px;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--bg);
+    font-size: 13px;
+  }
+  .rb-key-box p { color: var(--text-muted); }
+
+  .rb-key-row { display: flex; justify-content: flex-end; gap: 8px; }
+}

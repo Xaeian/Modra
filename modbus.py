@@ -1,20 +1,28 @@
-# modbus.py
+# bench/modbus.py
 
 """
 Async Modbus RTU master with CSV-based register descriptor.
 
 Parses the descriptor into a typed map (uint/int/bool/enum/bits/hex/ver/rule),
 supports `switch=` / `high=` / `low=` rules and caches raw 16-bit words.
-The map is always complete - `ignore_set` filters at read time only
-(pair-aware), so `regs_info()` covers every register, the ignored ones too.
+The map is always complete: `ignore_set` filters at read time only (pair-aware),
+so `regs_info()` covers every register, the ignored ones too.
 
 A `?` prefix on `type` marks a register nullable: a reserved raw value decodes to `None`.
 Defaults follow SunSpec; the `null` CSV column overrides them per register.
+
+Example:
+  >>> mb = ModbusMaster("COM3", "regs.csv", addr=1)
+  >>> await mb.read(["Pump:Speed"])
+  {'Pump': {'Speed': 24.5}}
+  >>> await mb.write({"Pump:Speed": 30})
+  1
 """
 
 import asyncio, math, struct
-from pymodbus.client import AsyncModbusSerialClient
 from typing import Literal
+
+from pymodbus.client import AsyncModbusSerialClient
 from xaeian import CSV
 
 # SunSpec-aligned sentinels.
@@ -22,8 +30,8 @@ from xaeian import CSV
 NULL_SENTINELS_16 = {"uint": 0xFFFF, "hex": 0xFFFF, "int": 0x8000, "bool": 0xFFFF}
 NULL_SENTINELS_32 = {"uint": 0xFFFFFFFF, "hex": 0xFFFFFFFF, "int": 0x80000000}
 
-# What one 16-bit word holds per type, as `round(value * scale)`. The encoder masks with
-# `& 0xFFFF`, so a value past its span is stored as a different number, not refused.
+# What one 16-bit word holds per type, as `round(value * scale)`.
+# The encoder masks with `& 0xFFFF`, so a value past its span wraps instead of being refused.
 RAW_SPAN = {
   "uint": (0, 0xFFFF), "hex": (0, 0xFFFF), "rule": (0, 0xFFFF), "bits": (0, 0xFFFF),
   "int": (-0x8000, 0x7FFF),
@@ -31,8 +39,10 @@ RAW_SPAN = {
 
 # Columns the library reads. Any other column is the project's own:
 # it rides along in `extra`, back out through `reg_info()`.
-COLUMNS = {"id", "hex", "name", "rws", "type", "unit", "scale",
-  "min", "max", "desc", "rule", "default", "null"}
+COLUMNS = {
+  "id", "hex", "name", "rws", "type", "unit", "scale",
+  "min", "max", "desc", "rule", "default", "null",
+}
 
 #----------------------------------------------------------------------------------- Regmap parsing
 
@@ -51,7 +61,7 @@ def _number(value) -> float|int:
   return int(s, 0) if s[:2].lower() in ("0x", "0b") else float(s)
 
 def _bool(value) -> bool:
-  """Spelled-out text too - every non-empty string is otherwise truthy."""
+  """Spelled-out text too: every non-empty string is otherwise truthy."""
   if isinstance(value, str): return value.strip().lower() not in ("", "0", "false", "no", "off")
   return bool(value)
 
@@ -60,8 +70,11 @@ def _text(val) -> str|None:
   return s if s not in ("", "-") else None
 
 def _parse_slots(val, conv, empty=None, split=True):
-  """CSV cell → value, or `/`-separated slot list when `split`. Empty / `-` →
-  `empty`; `conv` maps one token and supplies its own fallback on garbage."""
+  """
+  CSV cell → value, or `/`-separated slot list when `split`.
+  Empty / `-` → `empty`.
+  `conv` maps one token and supplies its own fallback on garbage.
+  """
   s = str(val).strip()
   if s in ("", "-"): return empty
   if split and "/" in s: return [_parse_slots(x, conv, empty) for x in s.split("/")]
@@ -97,8 +110,11 @@ def _parse_rule(rule:str) -> dict[str, str]|None:
   return out if out else None
 
 def _parse_null_override(val) -> int|None:
-  """Sentinel from the `null` CSV column. Accepts dec / `0x..` / `0b..`,
-  signed for `int`. Empty / `-` → type default."""
+  """
+  Sentinel from the `null` CSV column.
+  Accepts dec / `0x..` / `0b..`, signed for `int`.
+  Empty / `-` → type default.
+  """
   if val is None: return None
   s = str(val).strip()
   if s == "" or s == "-": return None
@@ -120,7 +136,7 @@ def _null_raw_16(typ:str, nullable:bool, override:int|None) -> int|None:
 def _null_raw_32(entry:dict) -> int|None:
   if not entry.get("nullable"): return None
   typ = entry["type"]
-  # Float pairs use NaN at decode time, no integer comparison needed.
+  # Float pairs use NaN at decode time, no integer comparison needed
   if typ == "float": return None
   override = entry.get("null_override")
   if override is not None:
@@ -132,7 +148,7 @@ def _null_raw_32(entry:dict) -> int|None:
 #------------------------------------------------------------------------------------------- Master
 
 class ModbusMaster:
-
+  """One device at `addr` on one port, its values nested by group unless `group` is off."""
   def __init__(
     self,
     port:str,
@@ -145,7 +161,7 @@ class ModbusMaster:
     retries:int = 3,
     group:bool = True,
     max_block:int = 64,
-    ignore_set:set[str] = None,
+    ignore_set:set[str]|None = None,
     client_factory = None,
   ):
     self.port = port
@@ -157,9 +173,9 @@ class ModbusMaster:
     self.retries = max(1, retries)
     self.group = group
     self.max_block = max_block
-    # Read-time filter only; the map below stays complete.
+    # Read-time filter only; the map below stays complete
     self.ignore_set: set[str] = set(ignore_set) if ignore_set else set()
-    # Transport builder `(mb) → client`; None → serial client from the params above.
+    # Transport builder `(mb) → client`; `None` → serial client from the params above
     self.client_factory = client_factory
     self.id_map: dict[int, dict] = {}
     self.name_map: dict[str, dict] = {}
@@ -177,7 +193,7 @@ class ModbusMaster:
             pair_key = f"{group_name}:{pair_name}" if group_name else pair_name
             pair = self.pairs.setdefault(pair_key, {"group": group_name, "name": pair_name})
             pair[part] = entry
-    # Pair sentinels need the high/low table built first.
+    # Pair sentinels need the high/low table built first
     for pair in self.pairs.values():
       high = pair.get("high")
       if high: high["null_raw32"] = _null_raw_32(high)
@@ -188,7 +204,7 @@ class ModbusMaster:
     reg_id = int(row["id"])
     fullname = row["name"].strip()
     group, name = fullname.split(":", 1) if ":" in fullname else (None, fullname)
-    # `id` is the truth; the hex cell is display only and may be absent or stale.
+    # `id` is the truth; the hex cell is display only and may be absent or stale
     hex_str = _text(row.get("hex"))
     try: hex_ok = hex_str is not None and int(hex_str, 0) == reg_id
     except ValueError: hex_ok = False
@@ -229,18 +245,20 @@ class ModbusMaster:
   #------------------------------------------------------------------------------------- Connection
 
   async def connect(self) -> AsyncModbusSerialClient:
+    """The client, built on first use and reopened when its link dropped."""
     if self.client and self.client.connected: return self.client
     if self.client is None:
       if self.client_factory:
         self.client = self.client_factory(self)
       else:
-        # `retries=0`: `_retry` is the one retry budget, or each of its tries would make 4
+        # `retries=0`: `_retry` is the one retry budget, or each of its tries would make 4.
+        # `reconnect_delay=0`: a link pymodbus closed is reopened here alone,
+        # never by its own loop at the same time, which would hold the port twice.
         self.client = AsyncModbusSerialClient(
           port=self.port, baudrate=self.baudrate, parity=self.parity,
-          stopbits=self.stopbits, bytesize=8, timeout=self.timeout, retries=0)
+          stopbits=self.stopbits, bytesize=8, timeout=self.timeout, retries=0, reconnect_delay=0)
     await self.client.connect()
-    if not self.client.connected:
-      raise RuntimeError(f"Connect error: {self.port}")
+    if not self.client.connected: raise RuntimeError(f"Connect error: {self.port}")
     return self.client
 
   async def disconnect(self):
@@ -271,7 +289,7 @@ class ModbusMaster:
     return blocks
 
   def _write_blocks(self, raw_data:dict[int, int]) -> list[tuple[int, list[int]]]:
-    # A block is a contiguous run, so every id in its range is a key.
+    # A block is a contiguous run, so every id in its range is a key
     return [(start, [raw_data[i] & 0xFFFF for i in range(start, start + count)])
       for start, count in self._contiguous_blocks(list(raw_data.keys()))]
 
@@ -279,17 +297,24 @@ class ModbusMaster:
     """
     Run `op` up to `retries` times, raising the last failure.
     pymodbus turns a cancel inside a request into an IO error;
-    it stays a cancel here, or a stopped read loop would go on polling.
+    a cancel that came during this call stays a cancel here, or a stopped read loop would go on
+    polling, while one the caller took before it leaves the retries whole.
+    RTU has no transaction id: a reply past the timeout would answer the next request,
+    so after a failure the line stays quiet for one more timeout, and the next send clears it.
     """
+    task = asyncio.current_task()
+    cancels = task.cancelling()
     last_err = None
     for _ in range(self.retries):
       try: return await op()
       except Exception as e:
-        if asyncio.current_task().cancelling(): raise asyncio.CancelledError() from e
+        if task.cancelling() > cancels: raise asyncio.CancelledError() from e
         last_err = e
+        await asyncio.sleep(self.timeout)
     raise last_err
 
   async def read_registers(self, reg_ids:list[int]) -> dict[int, int]:
+    """Raw words by id, read in contiguous blocks of at most `max_block` and cached."""
     blocks = self._contiguous_blocks(reg_ids)
     if not blocks: return {}
     client = await self.connect()
@@ -312,6 +337,7 @@ class ModbusMaster:
     return raw_data
 
   async def write_registers(self, raw_data:dict[int, int]) -> int:
+    """Raw words by id, written in contiguous blocks; returns the number of registers written."""
     blocks = self._write_blocks(raw_data)
     if not blocks: return 0
     client = await self.connect()
@@ -330,13 +356,15 @@ class ModbusMaster:
 
   @staticmethod
   def _pair_decode(raw32:int, pair_type:str, null_raw32:int|None=None):
-    """32-bit word → value. Float pairs decode as IEEE-754 big-endian
-    (NaN → `None`); integer pairs match `null_raw32` → `None`, an `int` pair is signed."""
+    """
+    32-bit word → value.
+    Float pairs decode as IEEE-754 big-endian (NaN → `None`);
+    integer pairs match `null_raw32` → `None`, an `int` pair is signed.
+    """
     if pair_type == "float":
       val = struct.unpack(">f", raw32.to_bytes(4, "big"))[0]
       return None if math.isnan(val) else val
-    if null_raw32 is not None and raw32 == null_raw32:
-      return None
+    if null_raw32 is not None and raw32 == null_raw32: return None
     if pair_type == "int" and raw32 >= 0x80000000: return raw32 - 0x100000000
     return raw32
 
@@ -348,11 +376,9 @@ class ModbusMaster:
     or `None` if the pair isn't nullable, and the caller drops the write.
     """
     if val is None:
-      if pair_type == "float":
-        return int.from_bytes(struct.pack(">f", float("nan")), "big")
+      if pair_type == "float": return int.from_bytes(struct.pack(">f", float("nan")), "big")
       return null_raw32
-    if pair_type == "float":
-      return int.from_bytes(struct.pack(">f", float(_number(val))), "big")
+    if pair_type == "float": return int.from_bytes(struct.pack(">f", float(_number(val))), "big")
     return int(_number(val)) & 0xFFFFFFFF
 
   def _get_pair_maps(self) -> tuple[dict[int, str], dict[int, list[str]]]:
@@ -401,7 +427,7 @@ class ModbusMaster:
 
   def _resolve_rule_index(
     self, entry:dict,
-    pending_raw:dict[int, int] = None,
+    pending_raw:dict[int, int]|None = None,
     strict:bool = True,
   ) -> int|None:
     rule = entry.get("rule")
@@ -441,8 +467,7 @@ class ModbusMaster:
     # Nullable sentinel is checked before type decode,
     # so an N/A read returns `None` rather than -32768 / 65535.
     null_raw = entry.get("null_raw")
-    if null_raw is not None and raw == null_raw:
-      return None
+    if null_raw is not None and raw == null_raw: return None
     scale = self._get_scale(entry, rule_idx)
     if typ == "enum": return entry.get("enum", {}).get(int(raw), str(int(raw)))
     if typ == "ver":
@@ -455,20 +480,18 @@ class ModbusMaster:
     return int(raw)
 
   def _encode_value(
-    self, reg_id:int, value:any,
-    pending_raw:dict[int, int]=None,
+    self, reg_id:int, value,
+    pending_raw:dict[int, int]|None = None,
   ) -> int|None:
     """
     Engineering value → 16-bit raw.
     `None` returns the sentinel on nullable regs,
     or `None` on the others, and the caller drops the write.
-    min/max are advisory: out-of-range writes go through and the device decides.
+    `min`/`max` are advisory: out-of-range writes go through and the device decides.
     """
     entry = self.id_map.get(reg_id)
-    if not entry:
-      return None if value is None else int(value) & 0xFFFF
-    if value is None:
-      return entry.get("null_raw")
+    if not entry: return None if value is None else int(value) & 0xFFFF
+    if value is None: return entry.get("null_raw")
     typ = entry.get("type", "uint")
     rule_idx = self._resolve_rule_index(entry, pending_raw) if typ == "rule" else None
     scale = self._get_scale(entry, rule_idx)
@@ -478,8 +501,7 @@ class ModbusMaster:
       rev = {v: k for k, v in enum_map.items()}
       s = str(value)
       if s in rev: return rev[s]
-      if isinstance(value, (int, float)) and int(value) in enum_map:
-        return int(value)
+      if isinstance(value, (int, float)) and int(value) in enum_map: return int(value)
       valid = ", ".join(rev.keys())
       raise ValueError(f"{entry['fullname']}: unknown enum '{value}' (valid: {valid})")
     elif typ == "ver":
@@ -504,14 +526,14 @@ class ModbusMaster:
       data[fullname] = val
 
   def _decode_map(
-    self, raw_data:dict[int, int], rws_filter:list[str]=None,
-    grouped:bool=None, missing_as_none:bool=False,
+    self, raw_data:dict[int, int], rws_filter:list[str]|None = None,
+    grouped:bool|None = None, missing_as_none:bool = False,
   ) -> dict:
     """
     Raw ids → engineering values, shared by `decode` and `get_cache`.
     Pairs emit once under their pair key; a rule reg with no active slot emits `None`.
-    `missing_as_none` walks the full map and reports unpolled registers as `None` (cache view)
-    instead of skipping them.
+    `missing_as_none` walks the full map, the cache view,
+    and reports unpolled registers as `None` instead of skipping them.
     """
     if grouped is None: grouped = self.group
     data = {}
@@ -549,14 +571,18 @@ class ModbusMaster:
       self._put(data, grouped, entry["group"], entry["name"], entry["fullname"], val)
     return data
 
-  def decode(self, raw_data:dict[int, int]=None,
-    rws_filter:list[str]=None, grouped:bool=None) -> dict:
+  def decode(
+    self, raw_data:dict[int, int]|None = None,
+    rws_filter:list[str]|None = None, grouped:bool|None = None,
+  ) -> dict:
+    """Raw words → values; the cache when `raw_data` is left out."""
     if raw_data is None: raw_data = {k: v for k, v in self.cache_raw.items() if v is not None}
     return self._decode_map(raw_data, rws_filter, grouped)
 
   def encode(
     self, data:dict, rws_filter:list[str]|None = None, grouped:bool|None = None,
   ) -> dict[int, int]:
+    """Values → raw words; a name the map lacks, or one outside `rws_filter`, is dropped."""
     if grouped is None: grouped = self._detect_grouped(data)
     raw_data = {}
     pair_ids = self._get_pair_ids()
@@ -580,7 +606,7 @@ class ModbusMaster:
         raw_data[high["id"]] = (val32 >> 16) & 0xFFFF
       if low and (rws_filter is None or low["rws"] in rws_filter):
         raw_data[low["id"]] = val32 & 0xFFFF
-    # Flatten grouped input, pairs already handled above.
+    # Flatten grouped input, pairs already handled above
     flat = {}
     if grouped:
       for k, v in data.items():
@@ -591,7 +617,7 @@ class ModbusMaster:
     else:
       for k, v in data.items():
         if k not in self.pairs: flat[k] = v
-    # Non-rule regs go first, so rule regs can resolve their switch from the pending raw values.
+    # Non-rule regs go first, so rule regs can resolve their switch from the pending raw values
     rule_entries = []
     for fullname, val in flat.items():
       entry = self.name_map.get(fullname)
@@ -612,6 +638,7 @@ class ModbusMaster:
   #------------------------------------------------------------------------------------- Public API
 
   async def sync(self, grouped:bool|None=None) -> dict:
+    """Every register into the cache, the ignored ones too; returns the cache view."""
     await self.read_registers(list(self.id_map.keys()))
     return self.get_cache(grouped)
 
@@ -626,8 +653,14 @@ class ModbusMaster:
         if pair.get("low"): ids.add(pair["low"]["id"])
     return ids
 
-  async def read(self, keys:list[str]|dict=None,
-    rws_filter:list[str]=None, grouped:bool=None) -> dict:
+  async def read(
+    self, keys:list[str]|dict|None = None,
+    rws_filter:list[str]|None = None, grouped:bool|None = None,
+  ) -> dict:
+    """
+    Values of `keys`, ignored or not.
+    Without them every register of `rws_filter`, `R` by default, outside `ignore_set`.
+    """
     if keys is not None:
       reg_ids = self._keys_to_ids(keys)
     else:
@@ -639,16 +672,18 @@ class ModbusMaster:
     await self.read_registers(reg_ids)
     return self.decode(
       {rid: self.cache_raw[rid] for rid in reg_ids if self.cache_raw.get(rid) is not None},
-      grouped=grouped
+      grouped=grouped,
     )
 
   async def write(self, data:dict) -> int:
+    """Writable registers only: a name that is not `W`, `RW` or `RWs` is dropped, not refused."""
     raw_data = self.encode(data, ["W", "RW", "RWs"])
     return await self.write_registers(raw_data)
 
   #------------------------------------------------------------------------------------------ Cache
 
   def get_cache(self, grouped:bool|None=None) -> dict:
+    """Every register, `None` where none was read yet."""
     return self._decode_map(self.cache_raw, grouped=grouped, missing_as_none=True)
 
   @property
@@ -706,6 +741,7 @@ class ModbusMaster:
     }
 
   def regs_info(self) -> list[dict]:
+    """Every register once, a pair as one entry for both halves."""
     result = []
     seen_pairs = set()
     for rid in sorted(self.id_map.keys()):
@@ -723,8 +759,10 @@ class ModbusMaster:
     return result
 
   def annotate(self, data:dict|None=None, fields:list[str]|None=None) -> dict:
-    """Wrap values as `(value, field1, field2, ...)`. Supported field names:
-    `unit`, `min`, `max`, `scale`, `type`, `desc`."""
+    """
+    Wrap values as `(value, field1, field2, ...)`.
+    Supported field names: `unit`, `min`, `max`, `scale`, `type`, `desc`.
+    """
     if data is None: data = self.cache
     if not fields: return data
     grouped = self._detect_grouped(data)

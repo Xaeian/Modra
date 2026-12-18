@@ -119,9 +119,13 @@ def app_path() -> str:
   return PATH.join(getattr(sys, "_MEIPASS", None) or PATH.dirname(__file__), APP_FILE)
 
 def _auth() -> dict:
-  """`[auth]` of `app.ini`: which device a build unlocks is a deployment fact, like `sim`.
-  `key` goes to the `key_reg` register on connect, and again whenever the `level_reg`
-  enum reads below `level`. No section, or a map without `key_reg`, leaves access untouched."""
+  """
+  `[auth]` of `app.ini`: which registers unlock a device is a deployment fact, like `sim`.
+  The key is the operator's: the page asks for it and keeps it, never a file of the build.
+  It goes to the `key_reg` register on connect,
+  and again whenever the `level_reg` enum reads below `level`.
+  No section, or a map without `key_reg`, leaves access untouched.
+  """
   path = app_path()
   try: return (INI.load(path) or {}).get("auth") or {}
   except Exception as e:
@@ -129,10 +133,14 @@ def _auth() -> dict:
     return {}
 
 _AUTH = _auth()
-AUTH_KEY = _AUTH.get("key")
 AUTH_KEY_REG = _AUTH.get("key_reg") # a 32-bit `high=`/`low=` pair or a single register
 AUTH_LEVEL_REG = _AUTH.get("level_reg") # the enum reporting the level, optional
 AUTH_LEVEL = _AUTH.get("level") # the label of that enum to hold
+
+def parse_key(text) -> int|None:
+  """An unlock key as typed: decimal, `0x` hex or `0b` binary, `None` when it is none of them."""
+  try: return int(str(text).strip(), 0)
+  except ValueError: return None
 
 def _load_sims():
   """Import the coupled simulator packages this build ships, once.

@@ -37,6 +37,7 @@ function applyStatus(s) {
     if(s.addr) S.addr = s.addr;
   }
   else if(!S.serial_open) S.addr = null;
+  if(Object.hasOwn(s, "auth")) Access.apply(s.auth);
 }
 
 // Merge a decoded cache (grouped `{Group: {Name: val}}` or flat) into
@@ -69,7 +70,7 @@ function applyCache(cache) {
 
 // Resolves at focus time (not on every poll), so the poll loop can skip
 // re-renders that would steal focus or blow away half-typed values.
-const _EDITING_SELECTOR = ".rb-reg, .rb-toolbar, .rb-config, .rb-util";
+const _EDITING_SELECTOR = ".rb-reg, .rb-toolbar, .rb-config, .rb-util, .rb-key";
 let _userEditing = false;
 
 document.addEventListener("focusin", (e) => {

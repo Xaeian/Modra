@@ -5,7 +5,7 @@ CLI: device ↔ config file admin tool.
 
   mb_ctrl import [file] - device → file (.ini default, .csv supported), as the app exports it
   mb_ctrl export [file] - file → device, read-only and `info` rows skipped
-  mb_ctrl sudo - unlock with [auth] of app.ini (the app does this itself)
+  mb_ctrl sudo KEY - unlock with KEY, as [auth] of app.ini says (the app does this itself)
 """
 
 import sys, asyncio, os
@@ -43,7 +43,7 @@ def _flat(data:dict) -> dict:
 
 async def main():
   if len(sys.argv) < 2:
-    log.err("Usage: py mb_ctrl.py {import|export|sudo} [file]"); sys.exit(1)
+    log.err("Usage: py mb_ctrl.py {import|export} [file], or sudo KEY"); sys.exit(1)
 
   state = config.load_state()
   mb = config.create_mb(state)
@@ -103,10 +103,13 @@ async def main():
       log.inf(f"{file} {c.TURQUS}>>{c.END} device")
 
     case "sudo" | "su":
-      if config.AUTH_KEY is None:
-        log.err("No key: app.ini has no [auth]"); sys.exit(1)
+      if not config.AUTH_KEY_REG:
+        log.err("No key register: app.ini has no [auth]"); sys.exit(1)
+      key = config.parse_key(sys.argv[2]) if len(sys.argv) > 2 else None
+      if key is None:
+        log.err("Usage: py mb_ctrl.py sudo KEY, the key decimal or 0x hex"); sys.exit(1)
       await mb.connect()
-      if not await mb.write({config.AUTH_KEY_REG: config.AUTH_KEY}):
+      if not await mb.write({config.AUTH_KEY_REG: key}):
         log.err(f"No writable {config.AUTH_KEY_REG} in {config.regs_path()}"); sys.exit(1)
       # The device publishes the level on its own clock, so it may trail the key: wait up to 1s
       for _ in range(10):

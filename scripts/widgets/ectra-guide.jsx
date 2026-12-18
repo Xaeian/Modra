@@ -185,7 +185,7 @@ const EC_FAULTS = [
       "Napięcie szyny DC MeasCtrl:DcBus przekraczało Thresh:DcBusMax przez 1s "
       + "albo przekroczyło próg szybkiej ochrony szyny, o 30V niższy. "
       + "Jeżeli błąd występuje przy zwalnianiu w V/f lub I/f, "
-      + "należy obniżyć Freeze:VdcHigh albo zwolnić tabelę Fall. "
+      + "należy obniżyć Freeze:DcBusHigh albo zwolnić tabelę Fall. "
       + "Szybki wzrost napięcia do progu ochrony oznacza dopływ energii spoza rampy, "
       + "na przykład od wirnika, który wypadł z synchronizmu.",
   },
@@ -243,8 +243,8 @@ const EC_WHY = {
 
 // What each `Freeze:State` means, as the live note says it
 const EC_FREEZE = {
-  "hv-": "Rampa nie przyspiesza: napięcie szyny DC jest niższe od Freeze:VdcLow.",
-  "hv+": "Rampa nie zwalnia: napięcie szyny DC przekracza Freeze:VdcHigh.",
+  "hv-": "Rampa nie przyspiesza: napięcie szyny DC jest niższe od Freeze:DcBusLow.",
+  "hv+": "Rampa nie zwalnia: napięcie szyny DC przekracza Freeze:DcBusHigh.",
   hold: "Rampa nie przyspiesza: wektor napięcia osiągnął ograniczenie Foc:ModCeil, "
     + "które obniżają też Pwm:Deadtime i Pwm:MinPulse. "
     + "Freeze:HoldCount liczy takie wstrzymania.",
@@ -483,8 +483,8 @@ const EC_TOPICS = [
   {
     id: "predkosc", label: "Prędkość i rampa",
     table: "Rise",
-    find: "Speed:Min|Speed:Max|Rise:|Fall:|Resonance:|Freeze:Vdc|Freeze:State|MeasCtrl:DcBus"
-      + "|Bus:Max",
+    find: "Speed:Min|Speed:Max|Rise:|Fall:|Resonance:|Freeze:DcBus|Freeze:State|MeasCtrl:DcBus"
+      + "|Fault:DcBusMax",
     mute: EC_DEAD.concat(EC_IO),
     plot: ["MeasCtrl:DcBus", "Freeze:State"], big: ["MeasCtrl:DcBus"],
     text:
@@ -513,10 +513,10 @@ const EC_TOPICS = [
       + "Gdy rampa schodzi szybciej, niż zwalnia wirnik, wirnik zwalnia swobodnie "
       + "do jej częstotliwości, a do tego czasu kryterium Foc:SlipMax nie obowiązuje."
       + "\n"
-      + "Napięcie szyny DC poniżej Freeze:VdcLow wstrzymuje przyspieszanie, "
-      + "a powyżej Freeze:VdcHigh zwalnianie; przyczynę wstrzymania podaje Freeze:State. "
+      + "Napięcie szyny DC poniżej Freeze:DcBusLow wstrzymuje przyspieszanie, "
+      + "a powyżej Freeze:DcBusHigh zwalnianie; przyczynę wstrzymania podaje Freeze:State. "
       + "Częste wstrzymania przy zwalnianiu oznaczają zbyt szybką tabelę Fall. "
-      + "Bus:Max podaje najwyższe napięcie szyny od ostatniego rozruchu."
+      + "Fault:DcBusMax podaje najwyższe napięcie szyny od ostatniego rozruchu."
       + "\n"
       + "Szczegóły podaje dokument \"Rampa i szyna DC\" (PMSM-006).",
   },
@@ -592,13 +592,13 @@ const EC_TOPICS = [
 
   {
     id: "naped", label: "Błędy napędu",
-    find: "Fault:|Thresh:DcBus|Thresh:Ripple|Thresh:Flyback|Thresh:Temp|Bus:Max|MeasCtrl:Flyback"
+    find: "Fault:|Thresh:DcBus|Thresh:Ripple|Thresh:Flyback|Thresh:Temp|MeasCtrl:Flyback"
       + "|MeasCtrl:Ripple|MeasCtrl:Temp|Counter:Link|Speed:Max|Motor:Ke",
     mute: EC_MUTE,
-    plot: ["Fault:Code", "MeasCtrl:DcBus", "Bus:Max", "MeasCtrl:Flyback"], big: [],
+    plot: ["Fault:Code", "MeasCtrl:DcBus", "Fault:DcBusMax", "MeasCtrl:Flyback"], big: [],
     text:
       "Temat obejmuje błędy zasilania, temperatury i sprzętu napędu. "
-      + "Fault:Vdc i Fault:Temp zapamiętują napięcie szyny DC i temperaturę z chwili błędu."
+      + "Fault:DcBus i Fault:Temp zapamiętują napięcie szyny DC i temperaturę z chwili błędu."
       + ecFaultLines("naped")
       + "\n"
       + "Tętnienie szyny DC powyżej Thresh:Ripple blokuje rozruch, ale nie zgłasza błędu; "

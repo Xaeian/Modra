@@ -79,6 +79,7 @@ History and UI state are keyed by register name, so an updated map keeps them; a
 ![OPT](options-menu.png)
 
 - ⚡ connect / disconnect
+- 🔒 device key, 🔓 once the device is unlocked _(maps with a key only)_
 - ⬇ **Read** force full sync _(when no dirty edits)_
 - ⬆ **Send(n)** flush pending edits to device
 - ✕ **Reset** discard pending edits
@@ -89,7 +90,7 @@ History and UI state are keyed by register name, so an updated map keeps them; a
 - **A-** / **A+** zoom _(desktop window; also Ctrl - / Ctrl + / Ctrl 0)_
 
 Connect flow: pick port → type address _(1-247)_ → **⚡**.
-A device with access levels is unlocked on connect, and again after it reboots, when the build knows its key.
+A device with access levels asks for its key once; the app keeps it on this computer and unlocks the device on connect, and again after it reboots.
 Polling reads **R**/**RW**/**RWs** at the configured interval, and keeps retrying after a burst of read errors, so a transient bus glitch recovers on its own.
 Validation is advisory: the frontend marks out-of-range values and warns on **Send**, but the device is written whatever you typed.
 
@@ -171,11 +172,12 @@ Fire when nothing is focused _(Gmail / GitHub pattern)_, neighbours on QWERTY:
 | File | Role | Edited by |
 |---|---|---|
 | [`regs.csv`](regs.csv) | register map, source of truth _(format: [`modbus.md`](modbus.md), plus the app's `info` column)_ | you, or picked on first run |
-| `app.ini` | build metadata, bundled simulator/widget selection, device unlock | build author |
+| `app.ini` | build metadata, bundled simulator/widget selection, which registers unlock the device | build author |
 | `serial.ini` | connection state | app + you |
 | `view.json` | UI state _(monitor panels, ignored list)_ | app + you |
 | `data.db` | SQLite poll history, one table per addr | app |
 | `write.log` | audit log of every write | app |
+| `webview/` | the desktop window's storage _(device key, zoom, open widgets)_ | app |
 
 **Schema change:** new `regs.csv` registers become DB columns automatically; a removed or retyped register is not migrated, so delete `data.db` to rebuild.
 
@@ -195,7 +197,8 @@ By default each register is simulated from its own descriptor row alone _(type, 
 
 A build can also ship a coupled device simulator.
 Packages listed under `sim =` in `app.ini` register themselves on import, and when one recognizes the map it models the whole device instead of walking registers one by one.
-The `ectra` package does this for the PMSM drive, as [`ectra/readme.md`](ectra/readme.md) describes.
+A package missing, or failing to load, leaves the walk.
+The `ectra_sim` package does this for the Ectra drive, as [`ectra_sim/readme.md`](ectra_sim/readme.md) describes.
 
 ## Build
 

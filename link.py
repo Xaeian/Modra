@@ -60,7 +60,7 @@ class ModbusLink:
     self.state = config.load_state()
     self.view = config.load_view()
     self.regs = config.load_regs(self.state, self.view)
-    self.store = Store(self.regs)
+    self.store = Store(self._history_regs())
     self._loop = asyncio.new_event_loop()
     self._mb_lock = asyncio.Lock()
     self._read_task = None
@@ -83,6 +83,7 @@ class ModbusLink:
     self._trickle_errors = 0
     self._trickle_backoff = 0
     # Auto-unlock state (see _auth).
+    self.key = None # the page's unlock key for this session, never read from or written to a file
     self._auth_at = None
     self._auth_tried = False
     self._auth_fails = 0
@@ -99,6 +100,13 @@ class ModbusLink:
     self.scan(False)
 
   #-------------------------------------------------------------------------------------- Internals
+
+  def _history_regs(self) -> list[dict]:
+    """
+    The map as the history keeps it: every register but the key.
+    The cache carries the key once it is written, and the history is a file.
+    """
+    return [r for r in self.regs if r["name"] != config.AUTH_KEY_REG]
 
   def history_days(self) -> int:
     """Retention window in days; 0 or garbage reads as the default."""
@@ -359,6 +367,15 @@ class ModbusLink:
 
   #----------------------------------------------------------------------------------------- Unlock
 
+  def set_key(self, key:int|None):
+    """
+    The operator's unlock key for this session, `None` to drop it, with a fresh unlock budget.
+    It never reaches a file: the page keeps it and hands it over on every start.
+    """
+    self.key = key
+    self._auth_reset()
+    log.inf("Unlock key taken" if key is not None else "Unlock key dropped")
+
   def _auth_reset(self):
     """Fresh unlock budget, per connection: a device that comes back after a
     reboot is unlocked again even if the previous attempt gave up."""
@@ -366,35 +383,59 @@ class ModbusLink:
     self._auth_tried = False
     self._auth_fails = 0
 
-  def _auth_key(self) -> str|None:
-    """Name to write the key under - a 32-bit `high=`/`low=` pair or a plain
-    register - or None when auto-unlock is off or the map carries no such
-    register.
+  def _key_name(self) -> str|None:
+    """
+    Name to write the key under, a 32-bit `high=`/`low=` pair or a plain register,
+    `None` when `[auth]` names none or the map carries no such register.
 
     The simulator is not exempt. A map that declares access control declares it
     for every port: a simulated device that grants access for free would let
     a procedure pass on SIM and fail on the device, which is the one thing a
-    simulator must never do."""
-    if config.AUTH_KEY is None or not self.mb: return None
+    simulator must never do.
+    """
     name = config.AUTH_KEY_REG
-    return name if (name in self.mb.pairs or name in self.mb.name_map) else None
+    return name if name and any(r["name"] == name for r in self.regs) else None
+
+  def _level(self) -> tuple[dict|None, int|None, int|None]:
+    """
+    The level register, the code of `config.AUTH_LEVEL` in its enum and the code last read,
+    each `None` where the map or the cache has none.
+    Codes ascend with privilege, so one below the wanted code means "not unlocked".
+    """
+    level = self.mb.name_map.get(config.AUTH_LEVEL_REG) if self.mb else None
+    if not level: return None, None, None
+    want = next((k for k, v in level.get("enum", {}).items() if v == config.AUTH_LEVEL), None)
+    return level, want, self.mb.cache_raw.get(level["id"])
+
+  def auth(self) -> str|None:
+    """
+    Access as the page shows it, `None` for a map without a key register:
+    `missing` without a key, `refused` once the device turned it down `AUTH_FAIL_LIMIT` times,
+    `open` at the wanted level, `locked` short of it and while the device is away.
+    """
+    if not self._key_name(): return None
+    if self.key is None: return "missing"
+    if self._auth_fails >= AUTH_FAIL_LIMIT: return "refused"
+    if not self.connected: return "locked"
+    _, want, now = self._level()
+    if want is not None and now is not None: return "open" if now >= want else "locked"
+    # A blind unlock: no level register reads back whether it took
+    return "open" if self._auth_tried and not self._auth_fails else "locked"
 
   async def _auth(self):
-    """Hold the device at `config.AUTH_LEVEL`, so nothing above has to think
-    about access. Runs after every successful poll, which makes it self-healing:
+    """
+    Hold the device at `config.AUTH_LEVEL`, so nothing above has to think about access.
+    Runs after every successful poll, which makes it self-healing:
     a device that reboots locked is unlocked again on the next poll.
     That needs the level register polled; ignored, it gets one blind unlock.
-    Best-effort - one write per AUTH_RETRY_S, and it gives up entirely after
-    AUTH_FAIL_LIMIT failures, so a stale key never becomes a write storm."""
-    name = self._auth_key()
-    if not name or not self.connected or self._sync_next or self._write_pending: return
+    Best-effort: one write per `AUTH_RETRY_S`, and after `AUTH_FAIL_LIMIT` failures it gives up,
+    so a stale key never becomes a write storm.
+    """
+    name = self._key_name()
+    if not name or self.key is None: return
+    if not self.connected or self._sync_next or self._write_pending: return
     if self._auth_fails >= AUTH_FAIL_LIMIT: return
-    level = self.mb.name_map.get(config.AUTH_LEVEL_REG)
-    enum = level.get("enum", {}) if level else {}
-    # Enum codes ascend with privilege, so a code below the wanted one means
-    # "not unlocked".
-    want = next((k for k, v in enum.items() if v == config.AUTH_LEVEL), None)
-    now = self.mb.cache_raw.get(level["id"]) if level else None
+    level, want, now = self._level()
     if now is not None and want is not None:
       # Standing at the wanted level IS the proof the key works, whenever the
       # device got around to reporting it. Without clearing the budget here, an
@@ -410,7 +451,7 @@ class ModbusLink:
     self._auth_tried = True
     try:
       async with self._mb_lock:
-        await self.mb.write({name: config.AUTH_KEY})
+        await self.mb.write({name: self.key})
         # The write reads back the key halves, not the level register; refresh
         # it here so the next poll sees the new level instead of re-arming.
         if level: await self.mb.read_registers([level["id"]])
@@ -422,14 +463,15 @@ class ModbusLink:
       log.inf(f"Unlock key sent to {name}")
       return
     now = self.mb.cache_raw.get(level["id"])
+    label = level["enum"].get(now, now)
     if now is not None and now >= want:
       self._auth_fails = 0
-      log.ok(f"Access level: {enum.get(now, now)}")
+      log.ok(f"Access level: {label}")
     else:
       self._auth_fails += 1
-      log.wrn(f"Unlock refused ({self._auth_fails}), level: {enum.get(now, now)}")
+      log.wrn(f"Unlock refused ({self._auth_fails}), level: {label}")
       if self._auth_fails >= AUTH_FAIL_LIMIT:
-        log.err("Unlock given up: check the [auth] key in app.ini")
+        log.err("Unlock given up: enter the right key in the app")
 
   #------------------------------------------------------------------------------------- Connection
 
@@ -546,7 +588,7 @@ class ModbusLink:
     self.disconnect()
     self._drop_device()
     self.regs = regs
-    self.store.reload(regs)
+    self.store.reload(self._history_regs())
     log.ok(f"Register map loaded: {len(regs)} registers")
     return True
 
@@ -660,8 +702,10 @@ class ModbusLink:
         if not config.READBACK_W:
           for rid in self.mb.encode(data, ["W"]):
             self.mb.cache_raw[rid] = 0
+        # The key shows as written, never its value: the log is a file
         for k, v in data.items():
-          write_log.info(f"addr:{self.mb.addr} {k} = {v}")
+          shown = "***" if k == config.AUTH_KEY_REG else v
+          write_log.info(f"addr:{self.mb.addr} {k} = {shown}")
         # Read back exactly what was written, so the caller gets the device's own
         # values and not an echo of its request. Cheap enough to do on every
         # write; a failure here says nothing about the write, so it must not

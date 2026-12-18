@@ -80,6 +80,7 @@ const App = () => {
         <Toolbar />
         {S.serialOpen && <Serial />}
       </div>
+      {S.keyPrompt && <KeyDialog />}
       {S.showChart && <Monitor.Bar />}
       {Widgets.over().map(w => <WidgetPanel widget={w} />)}
       <div class="rb-body">
